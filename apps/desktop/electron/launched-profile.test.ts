@@ -11,6 +11,7 @@ import {
   profileIsLaunched,
   profileLauncher,
   profileRemoteOverride,
+  resolveProfileApiRequest,
   resolveProfileBackendRoute
 } from './connection-config'
 import { sanitizeConnectionProfiles } from './connection-profiles'
@@ -159,6 +160,59 @@ describe('registry', () => {
 
     expect(registry.connections.map(connection => connection.label)).toEqual(['This device', 'box.example:9119'])
     expect(registry.primary).toBe('local')
+  })
+
+  it('keeps a launched profile on its own backend when it is the profile the window shows', () => {
+    // #164174: over SSH the window's primary is the host's shared backend, and
+    // the global-remote branch of resolveProfileBackendRoute would keep the
+    // launched profile's traffic on it with `?profile=work` — which that host
+    // refuses, because core marks the profile as run elsewhere.
+    const v1 = { ...launchedConfig(), mode: 'ssh' as const, remote: { host: 'station' } }
+    const opts = {
+      globalRemote: true,
+      ownEntry: true,
+      primaryProfile: 'work',
+      profileLaunched: profileIsLaunched(v1, 'work'),
+      profileRemoteOverride: profileHasRemoteConnection(v1, 'work')
+    }
+
+    expect(resolveProfileBackendRoute('work', opts)).toEqual({
+      backend: 'pool',
+      descriptorProfile: null,
+      scopePath: false
+    })
+
+    // The REST half of the same request: the launcher's own backend, no
+    // profile scope for the shared host backend.
+    expect(resolveProfileApiRequest('work', '/api/config', opts)).toEqual({
+      backendProfile: 'work',
+      requestPath: '/api/config'
+    })
+
+    // With the plugin out of the picture the same window stays on the host.
+    expect(resolveProfileBackendRoute('work', { ...opts, profileLaunched: false })).toEqual({
+      backend: 'primary',
+      descriptorProfile: 'work',
+      scopePath: true
+    })
+  })
+
+  it('carries the SSH connection a launcher was made on, so the route is only dialled there', () => {
+    const ssh = { host: 'station', mode: 'ssh', port: 2222, user: 'me' }
+    const v1 = launchedConfig({
+      work: {
+        authMode: 'token',
+        launcher: { plugin: 'openshell', ssh },
+        mode: 'remote',
+        token: TOKEN,
+        url: 'http://127.0.0.1:47911'
+      }
+    })
+
+    const route = resolveDesktopRemoteRoute({ config: v1, profile: 'work', registry: { version: 2 as const, connections: [], lastUsed: 'local', launchMode: 'primary' as const, primary: 'local' } })
+
+    expect(route).toMatchObject({ kind: 'remote', launcher: { plugin: 'openshell', ssh }, url: 'http://127.0.0.1:47911' })
+    expect(route).not.toHaveProperty('connectionId')
   })
 
   it('routes a launched profile to its launcher without a registry identity', () => {

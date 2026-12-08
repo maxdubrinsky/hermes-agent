@@ -564,6 +564,25 @@ function profileHasRemoteConnection(config, profile) {
 // Plugin ids follow the profile id grammar (`hermes_constants.PROFILE_ID_RE`).
 const LAUNCHER_PLUGIN_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
+/** Which SSH host a launcher sits on: the target only, never keys or paths. */
+export interface LauncherSshHost {
+  host: string
+  mode: 'ssh'
+  port?: number
+  user?: string
+}
+
+export interface ProfileLauncher {
+  plugin: string
+  /**
+   * The SSH host the launcher listens on, recorded when the desktop reached
+   * the profile over SSH. Its loopback address is then true on THAT computer,
+   * so the route is only dialled through a connection to that host. The same
+   * name on this computer is a different profile with its own backend.
+   */
+  ssh?: LauncherSshHost
+}
+
 /**
  * The launcher marker on a per-profile remote entry: `{ plugin }` names the
  * desktop plugin whose host-side launcher runs this profile's backend (a
@@ -571,14 +590,35 @@ const LAUNCHER_PLUGIN_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
  * keeps `mode: 'remote'` because an unknown mode normalizes to local, which
  * would start the profile unsandboxed on this host.
  */
-function normalizeProfileLauncher(value): null | { plugin: string } {
+function normalizeProfileLauncher(value): null | ProfileLauncher {
   const plugin = String(value && typeof value === 'object' ? value.plugin || '' : '').trim()
 
-  return LAUNCHER_PLUGIN_RE.test(plugin) ? { plugin } : null
+  if (!LAUNCHER_PLUGIN_RE.test(plugin)) {
+    return null
+  }
+
+  const ssh = launcherSshHost(value && typeof value === 'object' ? value.ssh : null)
+
+  return ssh ? { plugin, ssh } : { plugin }
+}
+
+/**
+ * The host identity a launcher route records: host, login and port, as
+ * normalizeSshConfig spells them. The connection's keys, Hermes path and
+ * remote profile stay on the connection, so the two cannot drift apart.
+ */
+function launcherSshHost(value): LauncherSshHost | null {
+  const ssh = value && typeof value === 'object' ? normalizeSshConfig({ ...value, mode: 'ssh' }) : null
+
+  if (!ssh) {
+    return null
+  }
+
+  return { host: ssh.host, mode: 'ssh', ...(ssh.port ? { port: ssh.port } : {}), ...(ssh.user ? { user: ssh.user } : {}) }
 }
 
 /** The profile's launcher marker, or null when a plugin does not run it. */
-function profileLauncher(config, profile): null | { plugin: string } {
+function profileLauncher(config, profile): null | ProfileLauncher {
   return profileRemoteOverride(config, profile)?.launcher ?? null
 }
 
@@ -587,8 +627,13 @@ function profileIsLaunched(config, profile): boolean {
   return Boolean(profileLauncher(config, profile))
 }
 
+/** The SSH connection a profile's launcher sits behind, or null when it runs on this computer. */
+function profileLauncherSsh(config, profile) {
+  return profileLauncher(config, profile)?.ssh ?? null
+}
+
 /** The `launcher` field a stored per-profile entry keeps: only on a URL-remote entry. */
-function profileLauncherField(mode, value): { launcher?: { plugin: string } } {
+function profileLauncherField(mode, value): { launcher?: ProfileLauncher } {
   const launcher = mode === 'remote' ? normalizeProfileLauncher(value) : null
 
   return launcher ? { launcher } : {}
@@ -704,6 +749,10 @@ export interface ProfileRouteOptions {
   /** A desktop plugin's launcher runs the primary profile (a sandbox serving
    *  only that profile's home), so it cannot host any other profile. */
   primaryLaunched?: boolean
+  /** A desktop plugin's launcher runs THIS profile: its backend is reached
+   *  through the launcher's own address, never through a shared backend, even
+   *  when the profile is the window's primary one under a global remote. */
+  profileLaunched?: boolean
   /** A stored per-profile entry exists for this profile (local or remote). */
   ownEntry?: boolean
   /** `HERMES_DESKTOP_ISOLATED_BACKEND=1`: opt out of the host singleton. */
@@ -929,6 +978,11 @@ export function unscopableMutatingRequest(opts: ProfileRouteOptions = {}): boole
  * A launched primary (a plugin's sandbox) serves only its own home, so under
  * one every other local profile takes the pooled route of cases 5 and 6.
  *
+ * Before any of these, a profile whose OWN launcher runs it takes that
+ * launcher's backend (case 2's pooled route): the profile a window shows is
+ * usually the one a plugin runs, and on a global remote the primary branch
+ * below would otherwise keep its traffic on the shared connection.
+ *
  * Routing used to be spread across three overlapping predicates that each
  * re-derived part of this table, which is how case 3 ended up registering
  * reapable pool entries for backends it never owned.
@@ -939,6 +993,16 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
 
   if (!scopedProfile) {
     return { backend: 'primary', descriptorProfile: null, scopePath: false }
+  }
+
+  // A plugin's launcher serves this one profile's home and nothing else: its
+  // backend is a profile of its own on whatever computer the launcher runs on,
+  // so the app-wide remote (cases 1 and 3) and this computer's shared backend
+  // must never answer for it. That is what kept a launched profile's window on
+  // the SSH primary with `?profile=<name>`, which the host refuses because core
+  // marks the profile as run elsewhere.
+  if (opts.profileLaunched) {
+    return { backend: 'pool', descriptorProfile: null, scopePath: false }
   }
 
   if (scopedProfile === primaryProfile) {
@@ -1292,6 +1356,7 @@ export {
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
   isSessionTokenCookieName,
+  launcherSshHost,
   localProfileEntry,
   modeIsRemoteLike,
   normalizeLauncherUrl,
@@ -1308,6 +1373,7 @@ export {
   profileIsLaunched,
   profileLauncher,
   profileLauncherField,
+  profileLauncherSsh,
   profileRemoteOverride,
   profileSshOverride,
   remoteRequestMatchesBaseUrl,

@@ -405,6 +405,22 @@ const ROUTES = [
     expected: { backend: 'primary', descriptorProfile: 'coder', scopePath: true }
   },
   {
+    // #164174: a plugin's launcher serves this one profile on whatever
+    // computer it runs on, so the profile a window shows must not stay on the
+    // app-wide remote the window is connected to: that host refuses
+    // `?profile=<name>` for a profile a plugin runs elsewhere (409).
+    name: 'the profile a window shows runs behind a plugin launcher under a global remote',
+    profile: 'sandbox',
+    opts: { globalRemote: true, primaryProfile: 'sandbox', profileLaunched: true, profileRemoteOverride: true },
+    expected: { backend: 'pool', descriptorProfile: null, scopePath: false }
+  },
+  {
+    name: 'a launched profile keeps a backend of its own on this computer as well',
+    profile: 'sandbox',
+    opts: { globalRemote: false, primaryProfile: 'default', profileLaunched: true, profileRemoteOverride: true },
+    expected: { backend: 'pool', descriptorProfile: null, scopePath: false }
+  },
+  {
     name: 'an unset profile resolves to the primary',
     profile: '',
     opts: { primaryProfile: 'default', globalRemote: true },

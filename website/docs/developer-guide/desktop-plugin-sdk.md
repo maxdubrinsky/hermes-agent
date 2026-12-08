@@ -1558,14 +1558,22 @@ builds — the Agents plugin's group-chat rooms are the reference consumer (main
 takeover when available, in-panel view otherwise).
 
 `host.setProfileBackend()` routes one agent to a backend your plugin runs on
-this computer, typically a sandbox behind a loopback proxy. The app asks the
-user first in a native dialog that names your plugin and the agent, says the
-chats will run "on this computer", and shows your optional `purpose` (one line,
-at most 160 characters) as your plugin's own words. It accepts only
-`http://127.0.0.1`, `localhost` or `[::1]` addresses and refuses an agent that
-already connects to a remote host or runs through another plugin. It resolves
-`{ applied: false }` when the user declines.
+the computer that serves that agent (this one, or the SSH host the app is
+connected to), typically a sandbox behind a loopback proxy. The app asks the
+user first in a native dialog that names your plugin and the agent, says where
+the chats will run ("on this computer", or the SSH host's `user@host`), and
+shows your optional `purpose` (one line, at most 160 characters) as your
+plugin's own words. It accepts only `http://127.0.0.1`, `localhost` or `[::1]`
+addresses and refuses an agent that already connects to a remote host or runs
+through another plugin. It resolves `{ applied: false }` when the user declines.
 
+- Connected over SSH, your launcher runs on the host. The app checks that the
+  agent exists there, records that host on the agent's route, and reaches the
+  launcher's loopback address through a forward on the SSH connection. The
+  agent's REST and JSON-RPC traffic follows the launcher, not the app-wide
+  connection. The route is only dialled while the app is connected to that
+  host; anywhere else it is refused with a reason. A URL or cloud gateway has
+  no tunnel to a launcher, so the call is refused with that reason.
 - Pass `url` and `token` for a backend that is already running, or `prepare`
   to start it only after the user agrees: the app confirms, awaits
   `prepare()` for `{ url, token }`, then switches without asking again. The

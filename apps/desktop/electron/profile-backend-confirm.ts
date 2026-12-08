@@ -44,21 +44,24 @@ export function profileBackendPurpose(raw: unknown): null | string {
 /**
  * The confirm for host.setProfileBackend. `url` is the backend's address when
  * the plugin already runs it; with `prepare` the plugin starts it only after
- * the user agrees, so there is no address yet. Main accepts a backend on this
- * computer only, either way.
+ * the user agrees, so there is no address yet. `host` names the computer when
+ * the profile is served by an SSH host rather than this one (#164174) — the
+ * launcher runs there, so that is where the chats run.
  */
 export function setProfileBackendConfirm(input: {
+  host?: string
   plugin: string
   profile: string
   purpose?: unknown
   url?: string
 }): ProfileBackendConfirmCopy {
-  const { plugin, profile, url } = input
+  const { host, plugin, profile, url } = input
   const purpose = profileBackendPurpose(input.purpose)
   const verb = url ? 'runs' : 'starts'
+  const place = host ? `on ${host}` : 'on this computer'
 
   const lines = [
-    `Chats in “${profile}” will run in a backend that ${plugin} ${verb} on this computer, instead of Hermes's own backend.`,
+    `Chats in “${profile}” will run in a backend that ${plugin} ${verb} ${place}, instead of Hermes's own backend.`,
     ...(purpose ? [`${plugin} says: “${purpose}”`] : []),
     ...(url ? [`Address: ${url}`] : [])
   ]

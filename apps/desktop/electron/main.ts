@@ -158,8 +158,6 @@ import {
   pathWithGlobalRemoteProfile,
   profileHasRemoteConnection,
   profileLauncher,
-  profileRemoteOverride,
-  type ProfileRouteOptions,
   profileSshOverride,
   type RegistryBackendRequestScope,
   resolveAuthMode,
@@ -327,6 +325,7 @@ import { createKeepAwakeController } from './keep-awake-controller'
 import { launchBuildIdentity } from './launch-build-identity'
 import { applyLaunchProfileOverride, parseLaunchProfile } from './launch-profile'
 import { createLaunchedProfileHost } from './launched-profile-host'
+import { createLauncherConnections } from './launcher-connection'
 import { purgeLegacyPortalCookiesOnce } from './legacy-portal-cookie-purge'
 import { fetchLinkTitle, resolveFaviconCached } from './link-metadata'
 import { CHROMIUM_LOG_FILENAME, enableLinuxCrashDiagnostics, linuxCrashDiagnostics } from './linux-crash-diagnostics'
@@ -473,6 +472,7 @@ import {
 } from './profile-delete-routing'
 import { migrateActiveProfileIfMissing as migrateActiveProfileIfMissingPure } from './profile-migration'
 import { prepareProfileRenameLifecycle, profileRenameFromRequest } from './profile-rename-routing'
+import { createProfileRouteOptions } from './profile-route-options'
 import {
   applyRemoteProfileSessionOutcomes,
   assembleSidebarSessionSlices,
@@ -9385,7 +9385,7 @@ async function resolveRemoteBackend(
       route.authMode === 'oauth' ? null : route.source === 'env' ? route.token : decryptDesktopSecret(route.token)
 
     connection = await buildRemoteConnection(
-      route.url,
+      await launcherConnections.dialUrlFor(route), // a launcher on the SSH host is reached through a forward (#164174)
       route.authMode,
       token,
       route.source,
@@ -9753,36 +9753,28 @@ const launchedProfiles = createLaunchedProfileHost({
   startPrimary: () => startHermes()
 })
 
-// Options describing the current connection setup for `resolveProfileBackendRoute`.
-function profileRouteOptions(
-  profile: string | null | undefined,
-  request?: { method?: string; path?: string }
-): ProfileRouteOptions {
-  const config = readDesktopConnectionConfig()
-  const sshOverride = profileSshOverride(config, profile)
-  const urlOverride = profileRemoteOverride(config, profile)
-  const key = connectionScopeKey(profile) || primaryProfileKey()
+// Where a plugin's launcher sits, whether a profile exists there (over SSH, the host backend's
+// roster says), and the address that reaches it (#164174).
+const launcherConnections = createLauncherConnections({
+  config: readDesktopConnectionConfig,
+  hostProfiles: async () =>
+    fetchJsonForBackend((await backendConnectionState.getPromise()?.catch(() => null)) ?? (await ensureBackend(null)), '/api/profiles', { timeoutMs: 8_000 }),
+  localProfileExists: profile => directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
+  pickLocalPort: () => pickLocalPort() as Promise<number>,
+  primaryProfile: primaryProfileKey,
+  registry: readDesktopConnectionsRegistry,
+  sshTransports: () => [...sshConnections.values()].map(state => state?.ssh).filter(Boolean)
+})
 
-  return launchedProfiles.routeOptions(config, {
-    // A desktop profile can be only a client-side routing alias. Keep backend
-    // endpoint filters in the target's namespace (e.g. mara → default for a
-    // managed SSH, gris → main-gris for a URL-remote/cloud per-profile host).
-    backendProfile: sshOverride?.remoteProfile || urlOverride?.remoteProfile,
-    globalRemote: globalRemoteActive(),
-    primaryProfile: primaryProfileKey(),
-    profileRemoteOverride: Boolean(urlOverride || sshOverride),
-    // The primary profile's own backend resolves to a remote host (its
-    // per-profile override, env, or global). Unknown sub-profiles on that
-    // gateway must route THROUGH it, not spawn local backends (#88296).
-    primaryRemoteActive: primaryBackendIsRemote(),
-    // A stored per-profile entry (local or remote) — pins this profile to
-    // its own backend; absent entries inherit the primary's remote.
-    ownEntry: Boolean((config.profiles || {})[key]),
-    isolatedBackend: ISOLATED_BACKEND,
-    requestMethod: request?.method,
-    requestPath: request?.path
-  })
-}
+// Options describing the current connection setup for `resolveProfileBackendRoute`.
+const profileRouteOptions = createProfileRouteOptions({
+  globalRemote: globalRemoteActive,
+  isolatedBackend: ISOLATED_BACKEND,
+  launched: (config, options) => launchedProfiles.routeOptions(config, options),
+  primaryProfile: primaryProfileKey,
+  primaryRemote: primaryBackendIsRemote,
+  readConfig: readDesktopConnectionConfig
+})
 
 // Resolve a backend connection for the given profile, per the routing table in
 // resolveProfileBackendRoute(). An empty / unknown profile resolves to the
@@ -9947,6 +9939,11 @@ async function ensureRegistryBackend(
   }
 
   const profileKey = String(profile ?? '').trim() || 'default'
+
+  // A profile a plugin runs on this SSH host: its launcher answers, not the host's backend (#164174).
+  if (launcherConnections.servesOver(source, profileKey)) {
+    return { ...(await ensureBackend(profileKey, { passive })), connectionId: id, profile: profileKey }
+  }
   let resolvedRegistrySshConfig
   let registryEffectiveFingerprintPromise: null | Promise<string> = null
 
@@ -14655,10 +14652,12 @@ registerProfileBackendIpc(ipcMain, {
   assertCanMutateRouting: assertCanMutateManagedPrimaryRouting,
   cancelAndWait: scope => sshBootstrapCoordinator.cancelAndWait(scope),
   encryptToken: token => encryptDesktopSecret(token, { allowPlainText: true }),
+  dropLauncherForward: launcherConnections.drop,
   forgetDial: claimKey => backendDialClaims.forget(claimKey),
+  launcherHost: launcherConnections.host,
   mainWindow: () => mainWindow,
   primaryProfile: primaryProfileKey,
-  profileExists: profile => PROFILE_NAME_RE.test(profile) && directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
+  profileExists: launcherConnections.exists,
   readConfig: readDesktopConnectionConfig,
   stopPool: stopPoolBackend,
   teardownPrimary: () => teardownPrimaryBackendAndWait({ soft: true }),

@@ -20,6 +20,22 @@ describe('the confirm for a plugin routing a profile', () => {
     expect(copy.buttons).toEqual(['Switch to acme', 'Cancel'])
   })
 
+  it('says where the chats run when the launcher sits on an SSH host', () => {
+    const copy = setProfileBackendConfirm({
+      host: 'me@station',
+      plugin: 'acme',
+      profile: 'work',
+      url: 'http://127.0.0.1:47972'
+    })
+
+    expect(copy.detail.split('\n\n')).toEqual([
+      "Chats in “work” will run in a backend that acme runs on me@station, instead of Hermes's own backend.",
+      'Address: http://127.0.0.1:47972'
+    ])
+    // The address is the host's own loopback, so it stays a detail line.
+    expect(copy.message).toBe('Let the acme plugin run the “work” profile?')
+  })
+
   it('asks before the backend exists when the plugin prepares it after the answer', () => {
     const copy = setProfileBackendConfirm({ plugin: 'acme', profile: 'work', purpose: 'Runs work in a sandbox.' })
 

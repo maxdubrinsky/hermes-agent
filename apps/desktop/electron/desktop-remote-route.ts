@@ -3,6 +3,7 @@ import {
   modeIsRemoteLike,
   normalizeSshConfig,
   normAuthMode,
+  type ProfileLauncher,
   profileRemoteOverride,
   profileSshOverride
 } from './connection-config'
@@ -27,8 +28,8 @@ export type DesktopRemoteRoute =
       connectionId?: string
       headers?: Record<string, unknown>
       kind: 'cloud' | 'remote'
-      /** A desktop plugin's launcher on this computer serves this profile route. */
-      launcher?: { plugin: string }
+      /** A desktop plugin's launcher serves this profile route, on this computer or on the SSH host it records. */
+      launcher?: ProfileLauncher
       org?: string
       source: RouteSource
       token?: unknown

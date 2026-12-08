@@ -90,7 +90,9 @@ function profileBackendIpc(overrides: Partial<ProfileBackendIpcDeps> = {}, profi
     assertCanMutateRouting: () => undefined,
     cancelAndWait: async () => undefined,
     encryptToken: token => ({ encoding: 'plain', value: token }),
+    dropLauncherForward: async () => undefined,
     forgetDial: () => undefined,
+    launcherHost: () => ({ kind: 'local' }),
     mainWindow: () => null,
     primaryProfile: () => 'default',
     profileExists: () => true,
@@ -425,5 +427,79 @@ describe('profile backend switch and the dials in flight', () => {
 
     expect(launcher).toHaveBeenCalledTimes(1)
     await expect(answered).resolves.toBe('launcher')
+  })
+})
+
+// #164174: the profiled desktop may be connected to an SSH host, where the
+// plugin's launcher runs. The switch has to ask THAT computer for the profile
+// and record it on the route, and refuse over a URL gateway, which has no
+// tunnel to a launcher.
+describe('profile backend switch on the computer that serves the profile', () => {
+  const STATION = { host: 'station', mode: 'ssh', port: 2222, user: 'me' }
+
+  it('asks the SSH host for the profile and records the host the launcher sits on', async () => {
+    const asked: string[] = []
+
+    const ipc = profileBackendIpc({
+      launcherHost: () => ({ kind: 'ssh', label: 'me@station', ssh: STATION }),
+      profileExists: async (profile: string) => {
+        asked.push(profile)
+
+        return profile === 'work'
+      }
+    })
+
+    await expect(ipc.switchOn()).resolves.toEqual({ applied: true })
+    // Asked again after the dialog, which can stay open for minutes.
+    expect(new Set(asked)).toEqual(new Set(['work']))
+    expect(ipc.config().profiles.work).toMatchObject({
+      launcher: { plugin: 'openshell', ssh: STATION },
+      mode: 'remote',
+      url: 'http://127.0.0.1:47972'
+    })
+  })
+
+  it('names the host in the confirm, so the dialog is honest about where the chats run', async () => {
+    const ipc = profileBackendIpc({
+      launcherHost: () => ({ kind: 'ssh', label: 'me@station', ssh: STATION })
+    })
+
+    await ipc.switchOn()
+
+    expect(electron.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.stringContaining('on me@station')
+      })
+    )
+  })
+
+  it('reports a profile missing on THAT host, not on this computer', async () => {
+    const ipc = profileBackendIpc({
+      launcherHost: () => ({ kind: 'ssh', label: 'me@station', ssh: STATION }),
+      profileExists: async () => false
+    })
+
+    await expect(ipc.switchOn()).rejects.toThrow('Profile "work" does not exist on me@station.')
+  })
+
+  it('refuses over a URL gateway with the reason, instead of "does not exist"', async () => {
+    const reason =
+      'This desktop is connected to a remote gateway at https://box.example, which serves the profiles. ' +
+      "A plugin's launcher runs on the computer that serves the profile, and this app can only reach one over SSH."
+
+    const ipc = profileBackendIpc({ launcherHost: () => ({ kind: 'refused', reason }) })
+
+    await expect(ipc.switchOn()).rejects.toThrow(/remote gateway at https:\/\/box\.example/)
+    expect(ipc.config().profiles).toEqual({})
+  })
+
+  it('drops the forward to the launcher a switch off replaced', async () => {
+    const dropped: string[] = []
+    const ipc = profileBackendIpc({ dropLauncherForward: async (url: string) => void dropped.push(url) })
+
+    await ipc.switchOn()
+    await ipc.switchOff()
+
+    expect(dropped).toEqual(['http://127.0.0.1:47972'])
   })
 })
